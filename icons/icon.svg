@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b7766"/>
+      <stop offset="1" stop-color="#264d42"/>
+    </linearGradient>
+    <linearGradient id="star" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f08a3c"/>
+      <stop offset="1" stop-color="#d4632a"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#0d1f1a" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+
+  <!-- card behind -->
+  <g transform="rotate(9 262 262)" filter="url(#shadow)">
+    <rect x="128" y="104" width="268" height="308" rx="22" fill="#cfe6dc"/>
+  </g>
+
+  <!-- photo card in front -->
+  <g transform="rotate(-7 250 262)" filter="url(#shadow)">
+    <rect x="112" y="104" width="276" height="316" rx="22" fill="#ffffff"/>
+    <rect x="136" y="128" width="228" height="204" rx="12" fill="#fbf3e2"/>
+    <!-- star drawing -->
+    <path fill="url(#star)" stroke="#c2561f" stroke-width="6" stroke-linejoin="round"
+      d="M250 158 L273 206 L325 212 L286 247 L297 299 L250 273 L203 299 L214 247 L175 212 L227 206 Z"/>
+    <!-- caption lines -->
+    <rect x="148" y="356" width="132" height="14" rx="7" fill="#d9d2c4"/>
+    <rect x="148" y="382" width="88" height="14" rx="7" fill="#e6e0d4"/>
+  </g>
+
+  <!-- check badge -->
+  <g filter="url(#shadow)">
+    <circle cx="372" cy="372" r="62" fill="#f2bf3f"/>
+    <circle cx="372" cy="372" r="62" fill="none" stroke="#ffffff" stroke-width="10"/>
+    <path d="M343 374 L364 395 L403 352" fill="none" stroke="#ffffff" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
