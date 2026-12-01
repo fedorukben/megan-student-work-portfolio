@@ -348,7 +348,8 @@ function renderStudent(id, q) {
       </div>
       <span class="spacer"></span>
       <a class="btn primary" href="#/capture?student=${st.id}">+ Add work</a>
-      <button class="btn" id="dl" ${list.length ? '' : 'disabled'}>Download${f.subject || f.from || f.to || f.untagged ? ' filtered' : ''}</button>
+      <button class="btn" id="pdf" ${list.length ? '' : 'disabled'}>Printable PDF</button>
+      <button class="btn" id="dl" ${list.length ? '' : 'disabled'}>Download photos</button>
     </div>
     <div class="filters">
       <label class="field"><span>Subject</span>
@@ -397,6 +398,7 @@ function renderStudent(id, q) {
   $('#f-from').addEventListener('change', (e) => update({ from: e.target.value }));
   $('#f-to').addEventListener('change', (e) => update({ to: e.target.value }));
   $('#dl').addEventListener('click', () => exportZip(list, `${st.first_name}${st.label ? '-' + st.label : ''}-work`));
+  $('#pdf').addEventListener('click', (ev) => studentPdf(st, list, f, ev.currentTarget));
   bindWorkCards();
   fillImages();
 }
@@ -981,6 +983,202 @@ function saveBlob(blob, filename) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+/* ---------- printable PDF for one student ---------- */
+
+// jsPDF's built-in Helvetica only covers Windows-1252, so drop anything else (e.g. emoji).
+const CP1252_EXTRA = '€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ';
+const pdfText = (s) => [...String(s ?? '')].filter((c) => {
+  const n = c.codePointAt(0);
+  return n === 10 || (n >= 32 && n < 127) || (n >= 160 && n < 256) || CP1252_EXTRA.includes(c);
+}).join('').replace(/[ \t]{2,}/g, ' ');
+
+async function pdfImage(path, maxPx = 1100) {
+  const { data, error } = await sb.storage.from(BUCKET).download(path);
+  if (error) throw error;
+  const img = await loadImage(data);
+  const scale = Math.min(1, maxPx / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * scale);
+  c.height = Math.round(img.naturalHeight * scale);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  return { url: c.toDataURL('image/jpeg', 0.82), w: c.width, h: c.height };
+}
+
+async function studentPdf(st, list, f, btn) {
+  if (!list.length) return;
+  if (btn) btn.disabled = true;
+  try {
+    toast('Building PDF…');
+    const { jsPDF } = await import('https://cdn.jsdelivr.net/npm/jspdf@2.5.2/+esm');
+    const doc = new jsPDF({ unit: 'pt', format: 'letter' });
+    const W = doc.internal.pageSize.getWidth();
+    const H = doc.internal.pageSize.getHeight();
+    const M = 48;
+    const BOTTOM = H - 54;
+    const INK = [35, 48, 43];
+    const MUTED = [107, 117, 112];
+    const BRAND = [47, 93, 80];
+    let y = M;
+
+    const text = (str, x, yy, { size = 10, bold = false, color = INK, width } = {}) => {
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      doc.setFontSize(size);
+      doc.setTextColor(...color);
+      const lines = width ? doc.splitTextToSize(pdfText(str), width) : [pdfText(str)];
+      doc.text(lines, x, yy, { baseline: 'top' });
+      return lines.length * size * 1.25;
+    };
+    const lineCount = (str, size, width, bold = false) => {
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      doc.setFontSize(size);
+      return doc.splitTextToSize(pdfText(str), width).length;
+    };
+    const newPage = () => { doc.addPage(); y = M; };
+    const ensure = (h) => { if (y + h > BOTTOM) newPage(); };
+
+    // ---- header ----
+    const name = studentName(st);
+    y += text(name, M, y, { size: 24, bold: true, color: BRAND });
+    y += 4;
+    y += text(`Grade ${st.grade} · Student Work Portfolio`, M, y, { size: 12, color: MUTED });
+    const filterBits = [];
+    if (f.untagged) filterBits.push('Untagged work only');
+    if (f.subject) filterBits.push(subjectName(f.subject));
+    if (f.strand) {
+      const s = state.strands.find((x) => x.subject_id === f.subject && x.grade === st.grade && x.letter === f.strand);
+      filterBits.push(s ? `Strand ${s.letter}. ${s.title}` : `Strand ${f.strand}`);
+    }
+    if (f.code) filterBits.push(`Expectation ${f.code}`);
+    if (f.from || f.to) filterBits.push(`${f.from ? fmtDate(f.from) : 'Start'} to ${f.to ? fmtDate(f.to) : 'today'}`);
+    y += 6;
+    y += text(`${list.length} piece${list.length === 1 ? '' : 's'} of work${filterBits.length ? ` · ${filterBits.join(' · ')}` : ''} · Printed ${fmtDate(today())}`, M, y, { size: 10, color: MUTED, width: W - 2 * M });
+    y += 10;
+    doc.setDrawColor(...BRAND);
+    doc.setLineWidth(1.5);
+    doc.line(M, y, W - M, y);
+    y += 18;
+
+    // ---- summary: curriculum covered ----
+    const bySubject = new Map();
+    for (const a of list) {
+      for (const e of sortExpIds(a.expIds)) {
+        const s = strandOf(e);
+        const subj = s.subject_id;
+        if (!bySubject.has(subj)) bySubject.set(subj, new Map());
+        const strands = bySubject.get(subj);
+        const key = `${s.letter}. ${s.title}${e.grade !== st.grade ? ` (Grade ${e.grade})` : ''}`;
+        if (!strands.has(key)) strands.set(key, { pieces: new Set(), codes: new Set() });
+        strands.get(key).pieces.add(a.id);
+        strands.get(key).codes.add(e.code);
+      }
+    }
+    if (bySubject.size) {
+      y += text('Curriculum covered', M, y, { size: 13, bold: true });
+      y += 6;
+      const subjOrder = state.subjects.map((s) => s.id).filter((id) => bySubject.has(id));
+      for (const subj of subjOrder) {
+        ensure(30);
+        y += text(subjectName(subj), M, y, { size: 10.5, bold: true, color: BRAND });
+        for (const [label, v] of bySubject.get(subj)) {
+          const line = `${label}: ${v.pieces.size} piece${v.pieces.size === 1 ? '' : 's'} (${[...v.codes].sort((x, y) => x.localeCompare(y, undefined, { numeric: true })).join(', ')})`;
+          const h = lineCount(line, 9.5, W - 2 * M - 12) * 9.5 * 1.25;
+          ensure(h);
+          y += text(line, M + 12, y, { size: 9.5, width: W - 2 * M - 12 });
+        }
+        y += 6;
+      }
+      y += 8;
+    }
+
+    // ---- each piece of work, oldest first ----
+    const items = [...list].sort((a, b) => a.taken_on.localeCompare(b.taken_on) || a.created_at.localeCompare(b.created_at));
+    const IMG_W = 230;
+    const IMG_MAX_H = 300;
+    const GAP = 18;
+    const TX = M + IMG_W + GAP;
+    const TW = W - M - TX;
+    let n = 0;
+    for (const a of items) {
+      n++;
+      if (n % 3 === 0) toast(`Building PDF… ${n} of ${items.length}`);
+      const img = await pdfImage(a.image_path);
+      let iw = IMG_W;
+      let ih = (img.h / img.w) * iw;
+      if (ih > IMG_MAX_H) { ih = IMG_MAX_H; iw = (img.w / img.h) * ih; }
+
+      // Lay out the text column first so we know how tall this block is.
+      const others = a.studentIds.filter((id) => id !== st.id).map((id) => studentName(state.studentById.get(id))).filter((x) => x !== 'Unknown');
+      const blocks = [];
+      blocks.push({ str: fmtDate(a.taken_on), size: 12, bold: true });
+      if (others.length) blocks.push({ str: `With ${others.join(', ')}`, size: 9.5, color: MUTED });
+      if (a.note) blocks.push({ str: a.note, size: 10, gapBefore: 4 });
+      const exps = sortExpIds(a.expIds);
+      if (exps.length) {
+        blocks.push({ str: 'Curriculum', size: 9, bold: true, color: MUTED, gapBefore: 8 });
+        for (const e of exps) {
+          const head = `${subjectName(subjectOf(e))} ${e.code}${e.grade !== st.grade ? ` (Grade ${e.grade})` : ''}${e.title ? ` · ${e.title}` : ''}`;
+          blocks.push({ str: head, size: 9.5, bold: true, color: BRAND, gapBefore: 4 });
+          blocks.push({ str: e.body, size: 9 });
+        }
+      } else {
+        blocks.push({ str: 'No curriculum expectations tagged.', size: 9, color: MUTED, gapBefore: 8 });
+      }
+      for (const b of blocks) b.h = lineCount(b.str, b.size, TW, b.bold) * b.size * 1.25 + (b.gapBefore || 0);
+      const textH = blocks.reduce((s, b) => s + b.h, 0);
+      const blockH = Math.max(ih, textH);
+
+      // Keep the block together when it fits on one page; otherwise start fresh and let text flow.
+      if (y + Math.min(blockH, BOTTOM - M) > BOTTOM) newPage();
+      const top = y;
+      const topPage = doc.getNumberOfPages();
+      doc.setDrawColor(227, 221, 210);
+      doc.setLineWidth(0.75);
+      doc.addImage(img.url, 'JPEG', M, top, iw, ih);
+      doc.rect(M, top, iw, ih);
+      let ty = top;
+      for (const b of blocks) {
+        ty += b.gapBefore || 0;
+        if (ty + b.size * 1.25 > BOTTOM) { newPage(); ty = M; }
+        doc.setFont('helvetica', b.bold ? 'bold' : 'normal');
+        doc.setFontSize(b.size);
+        doc.setTextColor(...(b.color || INK));
+        for (const line of doc.splitTextToSize(pdfText(b.str), TW)) {
+          if (ty + b.size * 1.25 > BOTTOM) { newPage(); ty = M; }
+          doc.text(line, TX, ty, { baseline: 'top' });
+          ty += b.size * 1.25;
+        }
+      }
+      y = (doc.getNumberOfPages() === topPage ? Math.max(ty, top + ih) : ty) + 20;
+      if (y < BOTTOM - 10) {
+        doc.setDrawColor(235, 230, 221);
+        doc.line(M, y - 10, W - M, y - 10);
+      }
+    }
+
+    // ---- footer on every page ----
+    const pages = doc.getNumberOfPages();
+    for (let p = 1; p <= pages; p++) {
+      doc.setPage(p);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(...MUTED);
+      doc.text(pdfText(`${name} · Grade ${st.grade}`), M, H - 30);
+      doc.text(`Page ${p} of ${pages}`, W - M, H - 30, { align: 'right' });
+    }
+
+    const file = `${safeName(name).replace(/\s+/g, '-')}-portfolio-${today()}.pdf`;
+    saveBlob(doc.output('blob'), file);
+    toast('PDF ready');
+  } catch (e) {
+    fail(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 const csvCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;

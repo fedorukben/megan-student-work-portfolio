@@ -48,8 +48,10 @@ only in Supabase.
   then tick expectations. Search works across all subjects ("fractions", "B2.1").
   Recently used expectations appear as quick chips. *Save & add another* keeps the
   tags and date for the next student.
-- **Student page:** filter by subject → strand → expectation and date range. *Download*
-  zips the filtered work, which is handy for report cards and interviews.
+- **Student page:** filter by subject → strand → expectation and date range.
+  *Printable PDF* makes a report of the filtered work (a curriculum summary, then each
+  photo with its date, note and full expectation text). It's handy for report cards and
+  parent–teacher interviews. *Download photos* zips the original photos.
 - **Coverage:** a grid of students × strands / overall / specific expectations, with
   counts. Tap a number to jump to that work.
 - **Settings:** download everything (zip with a folder per student and `index.csv`),
