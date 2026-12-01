@@ -48,6 +48,11 @@ only in Supabase.
   then tick expectations. Search works across all subjects ("fractions", "B2.1").
   Recently used expectations appear as quick chips. *Save & add another* keeps the
   tags and date for the next student.
+- **Class page:** type in the search box to find a student (press Enter to open them if
+  only one matches). In *Add work*, a "Find a student" box narrows the name chips.
+- **Term shortcuts:** *Progress report* (Sep–Nov), *Term 1* (Sep–Jan), *Term 2* (Feb–Jun) and
+  the whole school year, on the student page and in Coverage. Tap again to clear. Boards'
+  exact dates vary, so adjust From/To if needed.
 - **Student page:** filter by subject → strand → expectation and date range.
   *Printable PDF* makes a report of the filtered work (a curriculum summary, then each
   photo with its date, note and full expectation text). It's handy for report cards and
@@ -62,8 +67,14 @@ only in Supabase.
 This runs on Supabase's free plan: 1 GB of photo storage, which is roughly 5,000–6,000
 photos at these sizes. Free projects pause after a week with no activity (for example
 over summer). Restore the project from the Supabase dashboard, and nothing is lost.
-Pro ($25 USD/month) removes the pause and adds daily backups. Use *Download
-everything* regularly as your backup on the free plan.
+Pro ($25 USD/month) removes the pause and adds daily backups.
+
+- **Keep-alive:** `.github/workflows/keep-supabase-awake.yml` pings the database every
+  Monday and Thursday so the project doesn't pause. Check it under the repo's
+  **Actions** tab; *Run workflow* triggers it by hand. GitHub emails you if a run fails.
+- **Backups:** the Class page shows a reminder when it's been 30 days since the last
+  *Download everything* (or if there's never been one). *Remind me next week* snoozes it.
+  The date is stored in Supabase, so it's the same on every device.
 
 ## Updating the curriculum
 

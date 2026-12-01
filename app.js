@@ -19,6 +19,7 @@ const state = {
   students: [],
   studentById: new Map(),
   artifacts: [],
+  settings: null,
   urlCache: new Map(),
 };
 
@@ -37,6 +38,31 @@ function fmtDate(iso) {
   if (!iso) return '';
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+// Ontario elementary report periods. Boards vary slightly; the From/To fields can always be adjusted.
+function schoolYearStart(d = new Date()) {
+  return d.getMonth() >= 7 ? d.getFullYear() : d.getFullYear() - 1; // August onward counts as the new school year
+}
+function termRanges() {
+  const y = schoolYearStart();
+  return [
+    { label: 'Progress report', from: `${y}-09-01`, to: `${y}-11-30` },
+    { label: 'Term 1', from: `${y}-09-01`, to: `${y + 1}-01-31` },
+    { label: 'Term 2', from: `${y + 1}-02-01`, to: `${y + 1}-06-30` },
+    { label: `${y}–${String(y + 1).slice(2)} school year`, from: `${y}-09-01`, to: `${y + 1}-06-30` },
+  ];
+}
+function termChipsHtml(from, to) {
+  const chips = termRanges().map((t) => {
+    const on = from === t.from && to === t.to;
+    return `<button type="button" class="chip" data-term-from="${on ? '' : t.from}" data-term-to="${on ? '' : t.to}" aria-pressed="${on}" title="${esc(fmtDate(t.from))} – ${esc(fmtDate(t.to))}">${esc(t.label)}</button>`;
+  }).join('');
+  const clear = from || to ? '<button type="button" class="chip" data-term-from="" data-term-to="">Any date</button>' : '';
+  return `<div class="chips term-chips">${chips}${clear}</div>`;
+}
+function bindTermChips(onPick, root = app) {
+  $$('[data-term-from]', root).forEach((b) => b.addEventListener('click', () => onPick(b.dataset.termFrom, b.dataset.termTo)));
 }
 
 let toastTimer;
@@ -133,9 +159,22 @@ async function loadArtifacts() {
     .sort((a, b) => b.taken_on.localeCompare(a.taken_on) || b.created_at.localeCompare(a.created_at));
 }
 
+async function loadSettings() {
+  const { data, error } = await sb.from('teacher_settings').select('*').maybeSingle();
+  if (error) throw error;
+  state.settings = data || { last_backup_at: null, backup_snooze_until: null };
+}
+
+async function saveSettings(patch) {
+  const next = { ...state.settings, ...patch, owner: state.user.id };
+  const { error } = await sb.from('teacher_settings').upsert(next);
+  if (error) throw error;
+  state.settings = next;
+}
+
 let loadingPromise = null;
 function loadAll() {
-  loadingPromise ||= Promise.all([loadCurriculum(), loadStudents(), loadArtifacts()])
+  loadingPromise ||= Promise.all([loadCurriculum(), loadStudents(), loadArtifacts(), loadSettings()])
     .then(() => { state.loaded = true; })
     .finally(() => { loadingPromise = null; });
   return loadingPromise;
@@ -298,24 +337,83 @@ function renderClass() {
   const group = (g) => {
     const list = active.filter((s) => s.grade === g);
     if (!list.length) return '';
-    return `<h2>Grade ${g} <span class="muted small">(${list.length})</span></h2>
+    return `<section class="grade-group"><h2>Grade ${g} <span class="muted small">(${list.length})</span></h2>
       <div class="student-grid">${list.map((s) => {
         const st = stats.get(s.id);
-        return `<a class="student-card" href="#/student/${s.id}">
+        return `<a class="student-card" href="#/student/${s.id}" data-name="${esc(studentName(s).toLowerCase())}">
           <div class="avatar">${esc(s.first_name.slice(0, 1).toUpperCase())}</div>
           <div class="name">${esc(studentName(s))}</div>
           <div class="meta">${st.count} piece${st.count === 1 ? '' : 's'}${st.last ? ` · last ${esc(fmtDate(st.last))}` : ''}</div>
         </a>`;
-      }).join('')}</div>`;
+      }).join('')}</div></section>`;
   };
   const recent = state.artifacts.slice(0, 12);
   app.innerHTML = `
     <div class="row"><h1>Your class</h1><span class="spacer"></span><a class="btn primary" href="#/capture">+ Add work</a></div>
+    ${backupBannerHtml()}
+    <input type="search" id="student-search" class="student-search" placeholder="Search for a student" autocomplete="off" aria-label="Search for a student">
     ${untagged ? `<p class="muted small">${untagged} piece${untagged === 1 ? ' has' : 's have'} no curriculum tags yet.</p>` : ''}
     ${group(2)}${group(3)}
-    ${recent.length ? `<h2>Recently added</h2><div class="strip">${recent.map((a) => workCard(a)).join('')}</div>` : ''}`;
+    <p class="empty" id="no-match" hidden>No student matches that name.</p>
+    ${recent.length ? `<section id="recent"><h2>Recently added</h2><div class="strip">${recent.map((a) => workCard(a)).join('')}</div></section>` : ''}`;
+
+  const search = $('#student-search');
+  const filter = () => {
+    const term = search.value.trim().toLowerCase();
+    let shown = 0;
+    $$('.student-card').forEach((c) => {
+      const hit = !term || c.dataset.name.includes(term);
+      c.hidden = !hit;
+      if (hit) shown++;
+    });
+    $$('.grade-group').forEach((g) => { g.hidden = !$$('.student-card', g).some((c) => !c.hidden); });
+    $('#no-match').hidden = shown > 0;
+    const rec = $('#recent');
+    if (rec) rec.hidden = !!term;
+  };
+  search.addEventListener('input', filter);
+  search.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter') return;
+    const visible = $$('.student-card').filter((c) => !c.hidden);
+    if (visible.length === 1) location.hash = visible[0].getAttribute('href');
+  });
+  bindBackupBanner();
   bindWorkCards();
   fillImages();
+}
+
+/* ---------- backup reminder ---------- */
+
+const BACKUP_EVERY_DAYS = 30;
+function backupBannerHtml() {
+  if (!state.artifacts.length || !state.settings) return '';
+  const now = Date.now();
+  const snooze = state.settings.backup_snooze_until ? Date.parse(state.settings.backup_snooze_until) : 0;
+  if (snooze > now) return '';
+  const last = state.settings.last_backup_at ? Date.parse(state.settings.last_backup_at) : 0;
+  const days = last ? Math.floor((now - last) / 86400000) : null;
+  if (days !== null && days < BACKUP_EVERY_DAYS) return '';
+  const msg = days === null
+    ? `You haven't downloaded a backup yet. You have ${state.artifacts.length} piece${state.artifacts.length === 1 ? '' : 's'} of work saved.`
+    : `It's been ${days} days since your last backup.`;
+  return `<div class="banner" id="backup-banner">
+    <div><strong>Time for a backup.</strong> ${esc(msg)} The free plan doesn't keep its own backups.</div>
+    <div class="row"><button class="btn small primary" id="backup-now">Back up now</button><button class="btn small" id="backup-later">Remind me next week</button></div>
+  </div>`;
+}
+function bindBackupBanner() {
+  $('#backup-now')?.addEventListener('click', async (ev) => {
+    ev.currentTarget.disabled = true;
+    const ok = await exportZip(state.artifacts, 'student-work-portfolio', { fullBackup: true });
+    if (ok) $('#backup-banner')?.remove();
+    else ev.currentTarget.disabled = false;
+  });
+  $('#backup-later')?.addEventListener('click', async () => {
+    try {
+      await saveSettings({ backup_snooze_until: new Date(Date.now() + 7 * 86400000).toISOString() });
+      $('#backup-banner')?.remove();
+    } catch (e) { fail(e); }
+  });
 }
 
 /* ============================================================ student view */
@@ -371,6 +469,7 @@ function renderStudent(id, q) {
       <label class="field"><span>From</span><input type="date" id="f-from" value="${esc(f.from)}"></label>
       <label class="field"><span>To</span><input type="date" id="f-to" value="${esc(f.to)}"></label>
     </div>
+    ${termChipsHtml(f.from, f.to)}
     ${list.length
       ? `<p class="muted small">${list.length} shown</p><div class="work-grid">${list.map((a) => workCard(a, { showStudents: a.studentIds.length > 1 })).join('')}</div>`
       : `<div class="empty card">${all.length ? 'Nothing matches these filters.' : 'No work added yet.'}</div>`}`;
@@ -397,6 +496,7 @@ function renderStudent(id, q) {
   $('#f-code').addEventListener('change', (e) => update({ code: e.target.value }));
   $('#f-from').addEventListener('change', (e) => update({ from: e.target.value }));
   $('#f-to').addEventListener('change', (e) => update({ to: e.target.value }));
+  bindTermChips((from, to) => update({ from, to }));
   $('#dl').addEventListener('click', () => exportZip(list, `${st.first_name}${st.label ? '-' + st.label : ''}-work`));
   $('#pdf').addEventListener('click', (ev) => studentPdf(st, list, f, ev.currentTarget));
   bindWorkCards();
@@ -567,6 +667,7 @@ function renderEditor(editId, q) {
         </div>
         <div class="card stack">
           <h3 style="margin:0">Students</h3>
+          ${active.length > 8 ? '<input type="search" id="chip-search" placeholder="Find a student" autocomplete="off" aria-label="Find a student">' : ''}
           <div id="student-chips"></div>
         </div>
         <div class="card stack">
@@ -615,10 +716,11 @@ function renderEditor(editId, q) {
     const html = [2, 3].map((g) => {
       const list = active.filter((s) => s.grade === g);
       if (!list.length) return '';
-      return `<div class="muted small" style="margin:6px 0">Grade ${g}</div><div class="chips">${list.map((s) =>
-        `<button type="button" class="chip" data-student="${s.id}" aria-pressed="${draft.studentIds.has(s.id)}">${esc(s.first_name)}${s.label ? `<span class="sub">${esc(s.label)}</span>` : ''}</button>`).join('')}</div>`;
+      return `<div class="chip-group"><div class="muted small" style="margin:6px 0">Grade ${g}</div><div class="chips">${list.map((s) =>
+        `<button type="button" class="chip" data-student="${s.id}" data-name="${esc(studentName(s).toLowerCase())}" aria-pressed="${draft.studentIds.has(s.id)}">${esc(s.first_name)}${s.label ? `<span class="sub">${esc(s.label)}</span>` : ''}</button>`).join('')}</div></div>`;
     }).join('');
     box.innerHTML = html;
+    filterStudentChips();
     $$('[data-student]', box).forEach((b) => b.addEventListener('click', () => {
       const sid = b.dataset.student;
       if (draft.studentIds.has(sid)) draft.studentIds.delete(sid); else draft.studentIds.add(sid);
@@ -628,6 +730,16 @@ function renderEditor(editId, q) {
       if (draft.grade !== before) renderPicker();
     }));
   };
+
+  // Narrow the chips by name; students already picked always stay visible.
+  function filterStudentChips() {
+    const term = ($('#chip-search')?.value || '').trim().toLowerCase();
+    $$('#student-chips [data-student]').forEach((c) => {
+      c.hidden = !!term && !c.dataset.name.includes(term) && c.getAttribute('aria-pressed') !== 'true';
+    });
+    $$('#student-chips .chip-group').forEach((g) => { g.hidden = !$$('[data-student]', g).some((c) => !c.hidden); });
+  }
+  $('#chip-search')?.addEventListener('input', filterStudentChips);
 
   /* ---- selected tags ---- */
   const renderSelected = () => {
@@ -803,6 +915,7 @@ function renderEditor(editId, q) {
         draft.note = '';
         $('#note').value = '';
         renderPhotos();
+        if ($('#chip-search')) $('#chip-search').value = '';
         renderStudentChips();
         setBusy(false, 'Tags and date kept. Pick the next student.');
         window.scrollTo(0, 0);
@@ -825,6 +938,8 @@ function renderCoverage(q) {
   const grade = Number(q.get('grade')) === 3 ? 3 : 2;
   const subject = state.subjects.some((s) => s.id === q.get('subject')) ? q.get('subject') : 'language';
   const level = ['strand', 'overall', 'specific'].includes(q.get('level')) ? q.get('level') : 'strand';
+  const from = q.get('from') || '';
+  const to = q.get('to') || '';
   const students = state.students.filter((s) => s.active && s.grade === grade);
   const strands = state.strands.filter((s) => s.subject_id === subject && s.grade === grade && !s.hidden_by_default);
 
@@ -849,6 +964,7 @@ function renderCoverage(q) {
   const ids = new Set(students.map((s) => s.id));
   const counts = new Map(students.map((s) => [s.id, new Array(cols.length).fill(0)]));
   for (const a of state.artifacts) {
+    if ((from && a.taken_on < from) || (to && a.taken_on > to)) continue;
     const who = a.studentIds.filter((id) => ids.has(id));
     if (!who.length) continue;
     const exps = a.expIds.map((id) => state.expById.get(id)).filter((e) => e && e.grade === grade);
@@ -862,10 +978,13 @@ function renderCoverage(q) {
     const p = new URLSearchParams({ subject });
     if (l.strand) p.set('strand', l.strand);
     if (l.code) p.set('code', l.code);
+    if (from) p.set('from', from);
+    if (to) p.set('to', to);
     return `#/student/${sid}?${p}`;
   };
   const setQ = (patch) => {
-    const p = new URLSearchParams({ grade, subject, level, ...patch });
+    const p = new URLSearchParams({ grade, subject, level, from, to, ...patch });
+    for (const k of ['from', 'to']) if (!p.get(k)) p.delete(k);
     go(`#/coverage?${p}`);
   };
 
@@ -877,6 +996,8 @@ function renderCoverage(q) {
       <div class="seg">${[['strand', 'Strands'], ['overall', 'Overall'], ['specific', 'Specific']].map(([v, l]) => `<button type="button" data-level="${v}" aria-pressed="${level === v}">${l}</button>`).join('')}</div>
     </div>
     <div class="subject-tabs" style="margin-bottom:14px">${state.subjects.map((s) => `<button type="button" data-subject="${s.id}" aria-pressed="${subject === s.id}">${esc(s.name)}</button>`).join('')}</div>
+    ${termChipsHtml(from, to)}
+    ${from || to ? `<p class="muted small">Counting work from ${esc(from ? fmtDate(from) : 'the start')} to ${esc(to ? fmtDate(to) : 'today')}.</p>` : ''}
     ${!students.length ? `<div class="empty card">No active Grade ${grade} students.</div>` : `
     <div class="cov-wrap">
       <table class="cov">
@@ -894,6 +1015,7 @@ function renderCoverage(q) {
   $$('[data-grade]').forEach((b) => b.addEventListener('click', () => setQ({ grade: b.dataset.grade })));
   $$('[data-level]').forEach((b) => b.addEventListener('click', () => setQ({ level: b.dataset.level })));
   $$('.subject-tabs [data-subject]').forEach((b) => b.addEventListener('click', () => setQ({ subject: b.dataset.subject })));
+  bindTermChips((f, t) => setQ({ from: f, to: t }));
 }
 
 /* ============================================================ students admin */
@@ -1184,8 +1306,8 @@ async function studentPdf(st, list, f, btn) {
 const csvCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
 const safeName = (s) => s.replace(/[\\/:*?"<>|]/g, '').trim() || 'student';
 
-async function exportZip(list, filename) {
-  if (!list.length) return toast('Nothing to download', true);
+async function exportZip(list, filename, { fullBackup = false } = {}) {
+  if (!list.length) { toast('Nothing to download', true); return false; }
   try {
     toast('Preparing download…');
     const { default: JSZip } = await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm');
@@ -1208,7 +1330,11 @@ async function exportZip(list, filename) {
     const blob = await zip.generateAsync({ type: 'blob' });
     saveBlob(blob, `${safeName(filename)}-${today()}.zip`);
     toast('Download ready');
-  } catch (e) { fail(e); }
+    if (fullBackup) {
+      try { await saveSettings({ last_backup_at: new Date().toISOString(), backup_snooze_until: null }); } catch (e) { console.error(e); }
+    }
+    return true;
+  } catch (e) { fail(e); return false; }
 }
 
 function renderSettings() {
@@ -1220,6 +1346,7 @@ function renderSettings() {
     <h2>Back up</h2>
     <div class="card stack">
       <p style="margin:0">${state.artifacts.length} piece${state.artifacts.length === 1 ? '' : 's'} of work saved. Download everything as a zip, with a folder for each student and a spreadsheet (index.csv) of dates, tags and notes.</p>
+      <p class="muted small" style="margin:0">${state.settings?.last_backup_at ? `Last backup: ${esc(new Date(state.settings.last_backup_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }))}` : 'No backup downloaded yet.'} You'll get a reminder on the Class page every ${BACKUP_EVERY_DAYS} days.</p>
       <div><button class="btn" id="export" ${state.artifacts.length ? '' : 'disabled'}>Download everything</button></div>
     </div>
     <h2>End of year</h2>
@@ -1232,7 +1359,7 @@ function renderSettings() {
     <p class="muted small" style="margin-top:28px">Curriculum: The Ontario Curriculum, Grades 1–8 — Language (2023), Mathematics (2020), Science and Technology (2022), Social Studies (2023), Health and Physical Education (2019), The Arts (2009). © King's Printer for Ontario.</p>`;
 
   $('#logout').addEventListener('click', () => sb.auth.signOut());
-  $('#export').addEventListener('click', () => exportZip(state.artifacts, 'student-work-portfolio'));
+  $('#export').addEventListener('click', () => exportZip(state.artifacts, 'student-work-portfolio', { fullBackup: true }).then((ok) => { if (ok) renderSettings(); }));
   $('#purge').addEventListener('click', async () => {
     if ($('#purge-confirm').value.trim() !== 'DELETE') return toast('Type DELETE to confirm', true);
     const alsoStudents = $('#purge-students').checked;
